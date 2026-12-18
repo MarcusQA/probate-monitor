@@ -1,0 +1,65 @@
+name: Probate Search Monitor
+
+on:
+  schedule:
+    # Test run set for 13:45 UTC today (change to '37 9 * * *' once verified)
+    - cron: '45 13 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  check-probate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Keep repository active
+        uses: gautamkrishnar/keepalive-workflow@v2
+
+      - name: Query Probate API
+        run: |
+          FULL_RESPONSE=$(curl -s -w "\n%{http_code}" \
+            --url 'https://service.gov.uk' \
+            -H 'accept: application/json' \
+            -H 'accept-language: en-GB,en;q=0.9,it-IT;q=0.8,it;q=0.7,es-ES;q=0.6,es;q=0.5,fr-FR;q=0.4,fr;q=0.3,en-US;q=0.2' \
+            -H 'priority: u=1, i' \
+            -H 'properties: hmcts_grant_schema' \
+            -H 'referer: https://service.gov.uk' \
+            -H 'sec-ch-ua: "Chromium";v="158", "Not.A/Brand";v="24", "Google Chrome";v="158"' \
+            -H 'sec-ch-ua-mobile: ?0' \
+            -H 'sec-ch-ua-platform: "macOS"' \
+            -H 'sec-fetch-dest: empty' \
+            -H 'sec-fetch-mode: cors' \
+            -H 'sec-fetch-site: same-origin' \
+            -H 'skipaggregates: true' \
+            -H 'user-agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36')
+
+          HTTP_CODE=$(echo "$FULL_RESPONSE" | tail -n1)
+          BODY=$(echo "$FULL_RESPONSE" | sed '$d')
+
+          echo "HTTP Status: $HTTP_CODE"
+
+          if [ "$HTTP_CODE" -ne 200 ]; then
+            echo "::error::Expected HTTP 200, but received $HTTP_CODE. Response: $BODY"
+            exit 1
+          fi
+
+          HAS_ERROR=$(echo "$BODY" | jq -r '.hasError // empty')
+          if [ "$HAS_ERROR" = "true" ]; then
+            ERR_MSG=$(echo "$BODY" | jq -r '.errorMessage')
+            echo "::error::API returned a soft error: $ERR_MSG"
+            exit 1
+          fi
+
+          COUNT=$(echo "$BODY" | jq -r '.resultsCount // empty')
+          if ! [[ "$COUNT" =~ ^[0-9]+$ ]]; then
+            echo "::error::Invalid or missing resultsCount in JSON response: $BODY"
+            exit 1
+          fi
+
+          echo "Results found: $COUNT"
+
+          if [ "$COUNT" -gt 0 ]; then
+            echo "::error::Alert! Probate search returned $COUNT result(s)."
+            exit 1
+          fi
